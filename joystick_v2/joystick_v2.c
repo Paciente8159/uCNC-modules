@@ -18,6 +18,7 @@
 */
 
 #include "../../cnc.h"
+#include <stdbool.h>
 
 #if (UCNC_MODULE_VERSION < 11201 || UCNC_MODULE_VERSION > 99999)
 #error "This module is not compatible with the current version of µCNC"
@@ -189,7 +190,7 @@ static float joystick_process_axis(uint8_t axis_index)
 		raw = -raw;
 	}
 
-	if (JOYSTICK_DEAD_ZONE == 0)
+	if (JOYSTICK_DEAD_ZONE > 0.0f)
 	{
 		if (raw < JOYSTICK_DEAD_ZONE)
 		{
@@ -300,11 +301,10 @@ static FORCEINLINE void joystick_update()
 	}
 
 	float feed = ABS(value) * JOYSTICK_MAX_FEED_RATE;
+	float distance = ((float)(JOYSTICK_DELTA_TIME_MS << 1)) / (float)JOYSTICK_MAX_FEED_RATE / 60.0f;
 #if JOYSTICK_ALLOW_MULTI_AXIS_JOG
 	// squared distance
-	float distance = (((float)(JOYSTICK_DELTA_TIME_MS << 1)) / (float)JOYSTICK_MAX_FEED_RATE / 60000.0f) * (((float)(JOYSTICK_DELTA_TIME_MS << 1)) / / (float)JOYSTICK_MAX_FEED_RATE / 60000.0f);
-#else
-	float distance = ((float)(JOYSTICK_DELTA_TIME_MS << 1)) / (float)JOYSTICK_MAX_FEED_RATE / 60.0f;
+	distance *= distance;
 #endif
 
 	if (!planner_buffer_is_full())
@@ -314,7 +314,7 @@ static FORCEINLINE void joystick_update()
 #if JOYSTICK_ALLOW_MULTI_AXIS_JOG
 		for (uint8_t i = 0; i < JOYSTICK_AXIS_COUNT; i++)
 		{
-			float d = fast_flt_sqrt((values[i] * distance));
+			float d = fast_flt_sqrt(ABS(values[i] * distance));
 			switch (i)
 			{
 			case JOYSTICK_INPUT_0_AXIS:
@@ -330,17 +330,17 @@ static FORCEINLINE void joystick_update()
 				target[JOYSTICK_INPUT_2_AXIS] = d;
 				break;
 #endif
-#if JOYSTICK_AXIS_COUNT > 2
+#if JOYSTICK_AXIS_COUNT > 3
 			case JOYSTICK_INPUT_3_AXIS:
 				target[JOYSTICK_INPUT_3_AXIS] = d;
 				break;
 #endif
-#if JOYSTICK_AXIS_COUNT > 3
+#if JOYSTICK_AXIS_COUNT > 4
 			case JOYSTICK_INPUT_4_AXIS:
 				target[JOYSTICK_INPUT_4_AXIS] = d;
 				break;
 #endif
-#if JOYSTICK_AXIS_COUNT > 4
+#if JOYSTICK_AXIS_COUNT > 5
 			case JOYSTICK_INPUT_5_AXIS:
 				target[JOYSTICK_INPUT_5_AXIS] = d;
 				break;
@@ -364,17 +364,17 @@ static FORCEINLINE void joystick_update()
 			target[JOYSTICK_INPUT_2_AXIS] = d;
 			break;
 #endif
-#if JOYSTICK_AXIS_COUNT > 2
+#if JOYSTICK_AXIS_COUNT > 3
 		case JOYSTICK_INPUT_3_AXIS:
 			target[JOYSTICK_INPUT_3_AXIS] = d;
 			break;
 #endif
-#if JOYSTICK_AXIS_COUNT > 3
+#if JOYSTICK_AXIS_COUNT > 4
 		case JOYSTICK_INPUT_4_AXIS:
 			target[JOYSTICK_INPUT_4_AXIS] = d;
 			break;
 #endif
-#if JOYSTICK_AXIS_COUNT > 4
+#if JOYSTICK_AXIS_COUNT > 5
 		case JOYSTICK_INPUT_5_AXIS:
 			target[JOYSTICK_INPUT_5_AXIS] = d;
 			break;
