@@ -12,9 +12,11 @@ Based on joystick module from Patryk Mierzyński
 
 This feature allows other modules to act as "virtual analog inputs" for the joystick module. To use it you will
 have to define a custom `float joystick_virtual_input(uint8_t index)` function where `index` is the input index. This function should return
-a `float` value in **<-1.0; 1.0>** range.
+a `float` value in **<-1.0; 1.0>** range. It is called for every input whose input pin is left undefined.
 
 It's also possible to create a custom `float joystick_transform_axis(float value)` function to customize your own response curve. This will only take effect if `JOYSTICK_LINEAR_RESPONSE` is set to false
+
+Both functions are declared `weak` by the module, so defining them in your own configuration (or in another module) is enough to replace the default behaviour.
 
 ## Adding joystick_v2 to µCNC
 
@@ -28,11 +30,13 @@ static FORCEINLINE void load_modules(void)
 	LOAD_MODULE(joystick_v2);
 }
 ```
-3. Configure the module, here are all of the available parameters:
+3. Configure the module, here are all of the available parameters and their default values:
 ```c
 // define the number of joystick axis<->mapped machine axis (any value between 0 and 5). 0 will disable the joystick module
-#define JOYSTICK_AXIS_COUNT 1
-// Maps joystick input 0 - 5 to axis X - C
+// this value can not be higher than the total axis count of the controller
+#define JOYSTICK_AXIS_COUNT 0
+
+// Maps joystick input 0 - 5 to axis X - C (these are the default values)
 #define JOYSTICK_INPUT_0_AXIS AXIS_X
 #define JOYSTICK_INPUT_1_AXIS AXIS_Y
 #define JOYSTICK_INPUT_2_AXIS AXIS_Z
@@ -41,6 +45,7 @@ static FORCEINLINE void load_modules(void)
 #define JOYSTICK_INPUT_5_AXIS AXIS_C
 
 // Specifies the analog pin used for joystick input 0 - 5
+// Leave it undefined (UNDEF_PIN) to use the virtual input joystick_virtual_input()
 #define JOYSTICK_INPUT_0 UNDEF_PIN
 #define JOYSTICK_INPUT_1 UNDEF_PIN
 #define JOYSTICK_INPUT_2 UNDEF_PIN
@@ -51,17 +56,20 @@ static FORCEINLINE void load_modules(void)
 // Disables joystick input transformation (dead zone is still applied)
 // By default, after applying dead zone, joystick value is raised to
 // the power of 2, this should make it more precise at lower feed rates.
-#define JOYSTICK_LINEAR_RESPONSE false
+#define JOYSTICK_LINEAR_RESPONSE true
 
 // Every joystick position below this value gets clipped to 0.
-#define JOYSTICK_DEAD_ZONE 0.05f
+// Positions above the dead zone are rescaled back to the <0.0; 1.0> range.
+// A value of 0 disables the dead zone.
+#define JOYSTICK_DEAD_ZONE 0.0f
 
 // Enable the ability to jog multiple axis at once.
 // Jog feed rate gets calculated from the biggest input value,
 // direction is calculated by normalizing the vector created
 // from all non-zero inputs.
-// When disabled, if multiple inputs are non-zero jogging is stopped.
-#define JOYSTICK_ALLOW_MULTI_AXIS_JOG 0
+// When disabled the axis with the biggest deflection wins and
+// jogging is stopped if the active axis changes.
+#define JOYSTICK_ALLOW_MULTI_AXIS_JOG false
 
 // Set maximum feed rate joystick movements can use. In units per minute.
 #define JOYSTICK_MAX_FEED_RATE 100
@@ -70,11 +78,10 @@ static FORCEINLINE void load_modules(void)
 // Also defines how often jog commands are issued.
 #define JOYSTICK_DELTA_TIME_MS 50
 
-// define the joystick sensitivy
-// this allows to set the sensitivity (value between 1 and 100). This is equivalent to set the size of the step increments in the joystick input.
-// the joystick input resolution will be equal to (1/JOYSTICK_SENSITIVITY)
+// define the joystick sensitivy (value between 1 and 100)
+// this allows to set the sensitivity. This is equivalent to set the size of the step increments in the joystick input.
+// the joystick input resolution will be equal to (1/JOYSTICK_SENSITIVITY).
+// A value of 1 disables the quantization of the input.
 #define JOYSTICK_SENSITIVITY 10
 ```
 4. Make sure to define `ENABLE_MAIN_LOOP_MODULES` inside `cnc_config.h`
-
-
