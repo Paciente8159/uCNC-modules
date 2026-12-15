@@ -4,6 +4,10 @@ This module adds custom G33 code to the µCNC parser. This similar to Linux CNC 
 
 ## Changelog
 
+### 2026-12-15
+
+- drop encoder sync/pulse ISR in favor of pulling
+
 ### 2026-06-10 (#107) [@HuubBuis](https://github.com/HuubBuis)
 
 - improved threading synchronization speed (#107)
