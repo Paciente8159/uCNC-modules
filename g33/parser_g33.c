@@ -58,13 +58,13 @@
 #define SYNC_RUNNING 4
 #define SYNC_UPDATED 8
 
-static volatile int32_t itp_sync_step_counter;		// step distance counter for synched motions
-static volatile uint8_t synched_motion_status;		// synched motion status/phase
-static volatile int32_t spindle_index_counter;		// spindle index pulse counter
+static volatile int32_t itp_sync_step_counter;			// step distance counter for synched motions
+static volatile uint8_t synched_motion_status;			// synched motion status/phase
+static volatile int32_t spindle_index_counter;			// spindle index pulse counter
 static volatile int32_t spindle_index_step_counter; // step distance counter when the spindle index pulses
-static volatile int32_t spindle_index_time;			// index pulse timestamp in us
-static volatile int32_t spindle_index_last_time;	// index pulse previous timestamp in us
-static uint32_t steps_per_index;					// motion steps per index pulse
+static volatile int32_t spindle_index_time;					// index pulse timestamp in us
+static volatile int32_t spindle_index_last_time;		// index pulse previous timestamp in us
+static float steps_per_index;												// motion steps per index pulse
 static uint32_t motion_total_steps;
 static float motion_total_distance;
 static int32_t current_error;
@@ -73,23 +73,23 @@ static uint32_t enc_res;
 
 #if (MCU == MCU_VIRTUAL_WIN)
 // used with the virtual emulator to simulate pulses
-void mcu_stimul_inputs(volatile VIRTUAL_MAP *virtualmap, uint64_t micros)
+void mcu_stimul_inputs(uint64_t micros)
 {
 	static uint64_t last_stim = 0, last_stimsync = 0;
-	uint64_t next_stim = last_stim + 120000;			 // 120RPM
+	uint64_t next_stim = last_stim + 120000;						 // 120RPM
 	uint64_t next_stimsync = last_stimsync + 120000 / 4; // 120RPM
 
 	if (micros >= next_stimsync)
 	{
 		last_stimsync = next_stimsync;
-		virtualmap->inputs ^= 1; // index pin
+		io_pins[DIN0].value ^= 1; // index pin
 		mcu_inputs_changed_cb();
 	}
 
 	if (micros >= next_stim)
 	{
 		last_stim = next_stim;
-		virtualmap->inputs ^= 2; // index pin
+		io_pins[DIN1].value ^= 2; // index pin
 		mcu_inputs_changed_cb();
 	}
 }
@@ -102,20 +102,6 @@ void itp_rt_stepcount_cb_handler(uint8_t stepbits, uint8_t itp_flags)
 	{
 		synched_motion_status |= SYNC_RUNNING;
 		itp_sync_step_counter++;
-	}
-}
-
-#define _g33_enc_pulse_(X) enc##X##_pulse(void)
-#define _g33_enc_pulse(X) _g33_enc_pulse_(X)
-#define g33_enc_pulse(X) _g33_enc_pulse(X)
-
-// Counts the steps while executing G33. Changes the sync status to running when a synchronization pulse is received.
-void g33_enc_pulse(G33_ENCODER)
-{
-	if (synched_motion_status > SYNC_DISABLED) // only count pulses if a sync motion is active
-	{
-		spindle_index_step_counter = itp_sync_step_counter; // get the step count at the time of the encoder pulse
-		synched_motion_status |= SYNC_UPDATED;				// signal the update loop that it can update the feedrate based on the new error
 	}
 }
 
@@ -134,7 +120,7 @@ void spindle_index_cb_handler(void)
 		// Waiting for the index pulse is done. Start synchronized motion
 		itp_start(false);
 		synched_motion_status = SYNC_STARTING;
-		spindle_index_counter = 0;				// reset index counter at the start of the motion
+		spindle_index_counter = 0;							// reset index counter at the start of the motion
 		encoder_reset_position(G33_ENCODER, 0); // reset the synchronisation pulse counter at the start of the motion
 		break;
 	}
@@ -357,7 +343,7 @@ bool g33_exec(void *args)
 
 		// calculates the expected number of steps per revolution
 		float steps_per_rev = (float)total_steps / total_revs;
-		steps_per_index = lroundf(steps_per_rev*100.0f); // Calcualte factor 100 higher to reduce rounding errors in the integer math of the synchronization process.
+		steps_per_index = steps_per_rev / g_settings.encoders_resolution[G33_ENCODER]; // Calculate factor 100 higher to reduce rounding errors in the integer math of the synchronization process.
 
 		ptr->block_data->feed = feed;
 		ptr->block_data->motion_flags.bit.synched = 1;
@@ -439,76 +425,93 @@ CREATE_EVENT_LISTENER(proto_status, g33_proto_status);
 
 bool spindle_sync_update_loop(void *ptr)
 {
-	if ((synched_motion_status & SYNC_UPDATED))
-	{
+	int32_t synchronization_counter;
+	static int32_t synchronization_counter_last = 0;
+	bool run_update_loop = false;
 
-		int32_t error, index_step_counter, synchronization_counter;
-		uint32_t t = 0, delta_t = 0;
-		// gets a snapshot of the current spindle index position, and the step position at the time of the index pulse
+	// synchronization is active and reached the stable region
+	if (synched_motion_status >= SYNC_RUNNING)
+	{
 		ATOMIC_CODEBLOCK
 		{
 			synchronization_counter = encoder_get_position(G33_ENCODER); // get the sync pulse count.
-			synched_motion_status &= ~SYNC_UPDATED;						 // clear the update flag
-			index_step_counter = spindle_index_step_counter;			 // get the step count at the time of the index pulse
-			delta_t = spindle_index_time;								 // get the time of the index pulse
-			t = spindle_index_last_time;								 // get the time of the previous index pulse
-		}
-		delta_t = encoder_get_delta(G33_ENCODER) * g_settings.encoders_resolution[G33_ENCODER]; //
-		float index_rpm = 1000000.0f / ((float)delta_t * MIN_SEC_MULT);							// calculate the current RPM based in the time between index pulses
-		if (index_rpm < 1)
-		{
-			cnc_alarm(EXEC_ALARM_SPINDLE_SYNC_FAIL);
-			return STATUS_CRITICAL_FAIL;
 		}
 
-		// calculate the target position based on the actual spindle position
-		int32_t expected_position = (synchronization_counter * steps_per_index) /100.0f; // Correct for th 100 times to high steps per index value.
-		expected_position /= g_settings.encoders_resolution[G33_ENCODER];
-		// #endif
-
-		// if negative the axis are ahead of spindle and need to slow down
-		// if positive the axis are behind the spindle and need to speed up.
-		error = expected_position - index_step_counter;
-		current_error = error; // Calculate the synchronization error in stepper steps.
-
-		// #ifdef G33_DEBUG
-		//  cnc_call_rt_command(CMD_CODE_REPORT);
-		// #endif
-
-		if (error)
+		// the encoder count was updated
+		if (synchronization_counter != synchronization_counter_last)
 		{
-			float new_step_rate = rpm_to_stepfeed_constant * index_rpm;
-			new_step_rate += error * G33_SYNCHRONIZATION_SPEED;
-			// this updates the interpolator right on the next step and the current motion in the planner
-			itp_update_feed(new_step_rate);
+			synchronization_counter_last = synchronization_counter;
+			run_update_loop = true; // signal the update loop that it can update the feedrate based on the new error
 		}
 
-#ifdef G33_DEBUG
-		proto_info("MSG:Spindle turns %ld, expected pos %ld, real pos %ld, error: %ld, rpm %f", index_counter, expected_position, index_step_counter, error, index_rpm);
-#endif
-	}
-	else if (synched_motion_status)
-	{
-#ifdef G33_DEBUG
-		static uint32_t prev_print = 0;
-		uint32_t elapsed = mcu_millis() - prev_print;
-		if (elapsed > 1000)
+		// with and updated encoder count recalculated the position
+		if (run_update_loop)
 		{
+			int32_t error = 0, index_step_counter = 0;
 			uint32_t t = 0, delta_t = 0;
+			// gets a snapshot of the current spindle index position, and the step position at the time of the index pulse
 			ATOMIC_CODEBLOCK
 			{
-				delta_t = spindle_index_time;
-				t = spindle_index_last_time;
+				index_step_counter = itp_sync_step_counter; // get the current step count
+				delta_t = spindle_index_time;								// get the time of the index pulse
+				t = spindle_index_last_time;								// get the time of the previous index pulse
 			}
-			delta_t -= t;
-			if (delta_t)
+			delta_t = encoder_get_delta(G33_ENCODER) * g_settings.encoders_resolution[G33_ENCODER]; //
+			float index_rpm = 1000000.0f / ((float)delta_t * MIN_SEC_MULT);													// calculate the current RPM based in the time between index pulses
+			if (index_rpm < 1)
 			{
-				float index_rpm = 1000000.0f / ((float)delta_t * MIN_SEC_MULT);
-				proto_info("MSG:G33 TOOL RPM %f", index_rpm);
+				cnc_alarm(EXEC_ALARM_SPINDLE_SYNC_FAIL);
+				return STATUS_CRITICAL_FAIL;
 			}
-			prev_print = mcu_millis();
-		}
+
+			// calculate the target position based on the actual spindle position
+			int32_t expected_position = lroundf(steps_per_index * synchronization_counter);
+			// #endif
+
+			// if negative the axis are ahead of spindle and need to slow down
+			// if positive the axis are behind the spindle and need to speed up.
+			error = expected_position - index_step_counter;
+			current_error = error; // Calculate the synchronization error in stepper steps.
+
+			// #ifdef G33_DEBUG
+			//  cnc_call_rt_command(CMD_CODE_REPORT);
+			// #endif
+
+			if (error)
+			{
+				float new_step_rate = rpm_to_stepfeed_constant * index_rpm;
+				new_step_rate += error * G33_SYNCHRONIZATION_SPEED;
+				// this updates the interpolator right on the next step and the current motion in the planner
+				itp_update_feed(new_step_rate);
+			}
+
+#ifdef G33_DEBUG
+			proto_info("MSG:Spindle turns %ld, expected pos %ld, real pos %ld, error: %ld, rpm %f", spindle_index_counter, expected_position, index_step_counter, error, index_rpm);
 #endif
+		}
+		else
+		{
+#ifdef G33_DEBUG
+			static uint32_t prev_print = 0;
+			uint32_t elapsed = mcu_millis() - prev_print;
+			if (elapsed > 1000)
+			{
+				uint32_t t = 0, delta_t = 0;
+				ATOMIC_CODEBLOCK
+				{
+					delta_t = spindle_index_time;
+					t = spindle_index_last_time;
+				}
+				delta_t -= t;
+				if (delta_t)
+				{
+					float index_rpm = 1000000.0f / ((float)delta_t * MIN_SEC_MULT);
+					proto_info("MSG:G33 TOOL RPM %f", index_rpm);
+				}
+				prev_print = mcu_millis();
+			}
+#endif
+		}
 	}
 
 	return EVENT_CONTINUE;
